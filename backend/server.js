@@ -28,6 +28,10 @@ connectDB();
 
 const app = express();
 
+// Hosting services sit in front of the app. Without this, every visitor looks like
+// the same person and they all share one request limit.
+if (process.env.NODE_ENV !== 'development') app.set('trust proxy', 1);
+
 // ==========================================
 // GLOBAL MIDDLEWARE
 // ==========================================
@@ -38,9 +42,15 @@ app.use(helmet({
   contentSecurityPolicy: false // Disable CSP for video streaming
 }));
 
-// CORS — Allow frontend origin
+// CORS — Allow the frontend addresses set in the environment
+const allowedOrigins = [
+  process.env.FRONTEND_DOMAIN,
+  process.env.FRONTEND_GDOMAIN,
+  process.env.FRONTEND_GLOBE_DOMAIN
+].filter(Boolean).map((origin) => origin.trim().replace(/\/+$/, ''));
+
 app.use(cors({
-  origin: process.env.FRONTEND_DOMAIN || 'http://localhost:5173',
+  origin: allowedOrigins.length ? allowedOrigins : 'http://localhost:5173',
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
   allowedHeaders: ['Content-Type', 'Authorization']
@@ -121,7 +131,7 @@ const PORT = process.env.PORT || 5000;
 app.listen(PORT, () => {
   console.log(`\n🚀 Server running on port ${PORT}`);
   console.log(`📍 Environment: ${process.env.NODE_ENV || 'development'}`);
-  console.log(`🌐 Frontend URL: ${process.env.FRONTEND_DOMAIN || 'http://localhost:5173'}`);
+  console.log(`🌐 Frontend URL: ${allowedOrigins.join(', ') || 'http://localhost:5173'}`);
   console.log('');
 
   // Initialize background video processing worker

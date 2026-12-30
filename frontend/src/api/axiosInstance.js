@@ -2,7 +2,9 @@ import axios from 'axios';
 import store from '../store/store.js';
 import { updateAccessToken, logout } from '../store/slices/authSlice.js';
 
-const API_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000';
+// VITE_GLOBE_BACKEND_URL is the live backend. VITE_MODE=development switches to the local one.
+const { VITE_MODE, VITE_BACKEND_URL, VITE_GLOBE_BACKEND_URL } = import.meta.env;
+const API_URL = (VITE_MODE === 'development' ? VITE_BACKEND_URL : VITE_GLOBE_BACKEND_URL || VITE_BACKEND_URL) || 'http://localhost:5000';
 
 // Create axios instance with defaults
 const api = axios.create({
