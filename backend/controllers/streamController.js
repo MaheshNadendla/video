@@ -3,6 +3,15 @@ import drive from '../config/googleDrive.js';
 import fs from 'fs';
 import path from 'path';
 
+// Processed videos are saved here. Nothing outside this folder may ever be served.
+const MEDIA_DIR = path.resolve(process.cwd(), 'uploads', 'permanent');
+
+const isInsideMediaDir = (filePath) => {
+  if (filePath.includes('\0')) return false;
+  const relative = path.relative(MEDIA_DIR, filePath);
+  return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+};
+
 // ==========================================
 // STREAM FROM GOOGLE DRIVE — Byte-range proxy
 // GET /api/stream/:fileId
@@ -17,8 +26,8 @@ export const streamFromDrive = asyncHandler(async (req, res) => {
     let relativePath = fileId.replace('local:', '').replace(/\\/g, '/');
     const filePath = path.resolve(process.cwd(), relativePath);
     
-    if (!fs.existsSync(filePath)) {
-      console.error(`❌ Local file not found: ${filePath}`);
+    if (!isInsideMediaDir(filePath) || !fs.statSync(filePath, { throwIfNoEntry: false })?.isFile()) {
+      console.error(`❌ Local file not found or not allowed: ${filePath}`);
       return res.status(404).json({ message: 'File not found locally' });
     }
 
