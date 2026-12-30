@@ -11,6 +11,7 @@ import { EmptyState, LoadError, PageLoader } from '../../components/ui/Feedback'
 import ProgressBar from '../../components/ui/ProgressBar';
 import ThemeToggle from '../../components/ui/ThemeToggle';
 import useApi from '../../hooks/useApi';
+import useFullscreen from '../../hooks/useFullscreen';
 import useTitle from '../../hooks/useTitle';
 import { errorMessage, formatClock } from '../../lib/format';
 
@@ -33,6 +34,8 @@ export default function PlayerPage() {
   const [endedId, setEndedId] = useState(null);
   const lastSaved = useRef({ id: null, time: 0 });
   const activeRef = useRef(null);
+  const stageRef = useRef(null); // Stays in place between lectures, so full screen isn't lost
+  const { fullscreen, expanded, toggle: toggleFullscreen } = useFullscreen(stageRef);
   useTitle(lecture.data?.title);
 
   useEffect(() => { activeRef.current?.scrollIntoView({ block: 'nearest' }); }, [lectureId, course.data]);
@@ -120,13 +123,15 @@ export default function PlayerPage() {
       <div className="flex min-h-0 flex-1 flex-col lg:flex-row">
         <main className="min-w-0 lg:flex-1 lg:overflow-y-auto">
           <div className="mx-auto max-w-[calc((100vh-13rem)*16/9)] min-w-0 sm:p-5 lg:min-w-[60%]">
+            <div ref={stageRef} className={expanded ? 'fixed inset-0 z-[70] bg-black' : fullscreen ? 'bg-black' : ''}>
             {lecture.data ? (
-              <VideoPlayer key={lectureId} lecture={lecture.data} startAt={startAt} onProgress={handleProgress} onEnded={handleEnded}>
+              <VideoPlayer key={lectureId} lecture={lecture.data} startAt={startAt} onProgress={handleProgress} onEnded={handleEnded} fullscreen={fullscreen} onToggleFullscreen={toggleFullscreen}>
                 {endedId === lectureId && next && <UpNext lecture={next} onPlay={playNext} onCancel={() => setEndedId(null)} />}
               </VideoPlayer>
             ) : lecture.error ? (
               <LoadError error={lecture.error} onRetry={lecture.reload} title="This lecture didn't load" />
-            ) : <div className="skeleton aspect-video w-full rounded-none sm:rounded-xl" />}
+            ) : <div className={`skeleton w-full rounded-none ${fullscreen ? 'h-full bg-black' : 'aspect-video sm:rounded-xl'}`} />}
+            </div>
 
             <div className="px-4 py-6 sm:px-0">
               <h1 className="text-2xl font-bold">{current.title}</h1>

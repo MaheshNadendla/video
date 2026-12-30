@@ -12,6 +12,23 @@ const isInsideMediaDir = (filePath) => {
   return relative !== '' && relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
 };
 
+// Sends a file, or part of it, from Drive. Headers go out only once Drive has answered,
+// and the Drive download stops as soon as the viewer seeks or leaves.
+const pipeFromDrive = async (res, fileId, status, headers, range) => {
+  const { data } = await drive.files.get(
+    { fileId, alt: 'media', supportsAllDrives: true },
+    { responseType: 'stream', ...(range && { headers: { Range: range } }) }
+  );
+  if (res.destroyed) {
+    data.destroy();
+    return;
+  }
+  data.on('error', () => res.destroy());
+  res.on('close', () => data.destroy());
+  res.writeHead(status, headers);
+  data.pipe(res);
+};
+
 // ==========================================
 // STREAM FROM GOOGLE DRIVE — Byte-range proxy
 // GET /api/stream/:fileId
@@ -84,35 +101,21 @@ export const streamFromDrive = asyncHandler(async (req, res) => {
       const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
       const chunkSize = (end - start) + 1;
 
-      res.writeHead(206, {
+      await pipeFromDrive(res, fileId, 206, {
         'Content-Range': `bytes ${start}-${end}/${fileSize}`,
         'Accept-Ranges': 'bytes',
         'Content-Length': chunkSize,
         'Content-Type': mimeType,
-        'Cache-Control': 'public, max-age=3600'
-      });
-
-      const response = await drive.files.get(
-        { fileId, alt: 'media', supportsAllDrives: true },
-        { responseType: 'stream', headers: { Range: `bytes=${start}-${end}` } }
-      );
-
-      response.data.pipe(res);
+        'Cache-Control': 'private, max-age=3600'
+      }, `bytes=${start}-${end}`);
     } else {
       // 3. Full content — HTTP 200
-      res.writeHead(200, {
+      await pipeFromDrive(res, fileId, 200, {
         'Content-Length': fileSize,
         'Content-Type': mimeType,
         'Accept-Ranges': 'bytes',
-        'Cache-Control': 'public, max-age=3600'
+        'Cache-Control': 'private, max-age=3600'
       });
-
-      const response = await drive.files.get(
-        { fileId, alt: 'media', supportsAllDrives: true },
-        { responseType: 'stream' }
-      );
-
-      response.data.pipe(res);
     }
   } catch (error) {
     console.error('Stream error:', error.message);
