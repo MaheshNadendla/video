@@ -1,176 +1,129 @@
-// import express from 'express';
-// import cors from 'cors';
-// import { google } from 'googleapis';
-// import dotenv from 'dotenv';
-
-// // .env file ni load chestundi
-// dotenv.config();
-
-// const app = express();
-// app.use(cors());
-// app.use(express.json()); // JSON data accept cheyadaniki
-
-// // Google Drive API setup (Service Account credentials)
-// const auth = new google.auth.GoogleAuth({
-//     keyFile: './google-credentials.json', // Mana API key file ikkade undali
-//     scopes: ['https://www.googleapis.com/auth/drive.readonly'],
-// });
-// const drive = google.drive({ version: 'v3', auth });
-
-
-
-// // Smart Streaming API route (Supports Seek/Forward/Backward)
-// app.get('/api/stream/:fileId', async (req, res) => {
-//     try {
-//         const fileId = req.params.fileId;
-//         const range = req.headers.range;
-
-//         // 1. First, Google Drive nunchi video total size entho kanukkuntundi
-//         const fileMeta = await drive.files.get({ fileId: fileId, fields: 'size' });
-//         const fileSize = parseInt(fileMeta.data.size, 10);
-
-//         if (range) {
-//             // 2. User seek chesinappudu (Browser asking for specific parts)
-//             const parts = range.replace(/bytes=/, "").split("-");
-//             const start = parseInt(parts[0], 10);
-//             const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-//             const chunksize = (end - start) + 1;
-
-//             // Browser ki idhi sagam video ae ani cheppadaniki (Status 206)
-//             res.writeHead(206, {
-//                 'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-//                 'Accept-Ranges': 'bytes',
-//                 'Content-Length': chunksize,
-//                 'Content-Type': 'video/mp4',
-//             });
-
-//             // Drive nunchi aa specific part matrame thecchi isthundi
-//             const response = await drive.files.get(
-//                 { fileId: fileId, alt: 'media' },
-//                 { responseType: 'stream', headers: { Range: `bytes=${start}-${end}` } }
-//             );
-
-//             response.data.pipe(res);
-//         } else {
-//             // 3. Normal ga first nunchi play ayyeti tappudu (Status 200)
-//             res.writeHead(200, {
-//                 'Content-Length': fileSize,
-//                 'Content-Type': 'video/mp4',
-//             });
-
-//             const response = await drive.files.get(
-//                 { fileId: fileId, alt: 'media' },
-//                 { responseType: 'stream' }
-//             );
-
-//             response.data.pipe(res);
-//         }
-
-//     } catch (error) {
-//         console.error('Error fetching file:', error.message);
-//         res.status(500).send('Error streaming video/audio');
-//     }
-// });
-
-// const PORT = process.env.PORT || 5000;
-// app.listen(PORT, () => {
-//     console.log(`Server running on port ${PORT} 🔥`);
-// });
-
-
-
 import express from 'express';
 import cors from 'cors';
-import { google } from 'googleapis';
 import dotenv from 'dotenv';
+import helmet from 'helmet';
+import cookieParser from 'cookie-parser';
 
-// 🛑 1. Kotha Imports (DB mariyu Routes)
+// Config & Database
 import connectDB from './config/db.js';
+
+// Route imports
+import authRoutes from './routes/authRoutes.js';
 import courseRoutes from './routes/courseRoutes.js';
-import { protect } from './middleware/authMiddleware.js';
+import lectureRoutes from './routes/lectureRoutes.js';
+import streamRoutes from './routes/streamRoutes.js';
+import progressRoutes from './routes/progressRoutes.js';
 
-// .env file ni load chestundi
+// Middleware
+import { generalLimiter } from './middleware/rateLimiter.js';
+
+// Workers
+import initVideoWorker from './workers/videoWorker.js';
+
+// ==========================================
+// INITIALIZATION
+// ==========================================
 dotenv.config();
-
-// 🛑 2. Database ki connect chestunnam
 connectDB();
 
 const app = express();
-app.use(cors());
-app.use(express.json()); // JSON data accept cheyadaniki
 
-// 🛑 3. Kotha API Routes ni Express ki isthunnam
+// ==========================================
+// GLOBAL MIDDLEWARE
+// ==========================================
+
+// Security headers
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' }, // Allow cross-origin streaming
+  contentSecurityPolicy: false // Disable CSP for video streaming
+}));
+
+// CORS — Allow frontend origin
+app.use(cors({
+  origin: process.env.FRONTEND_DOMAIN || 'http://localhost:5173',
+  credentials: true,
+  methods: ['GET', 'POST', 'PUT', 'DELETE', 'PATCH'],
+  allowedHeaders: ['Content-Type', 'Authorization']
+}));
+
+// Body parsing
+app.use(express.json({ limit: '10mb' }));
+app.use(express.urlencoded({ extended: true, limit: '10mb' }));
+app.use(cookieParser());
+
+// Rate limiting (applied globally, specific limits on individual routes)
+app.use('/api/', generalLimiter);
+
+// ==========================================
+// API ROUTES
+// ==========================================
+app.use('/api/auth', authRoutes);
 app.use('/api/courses', courseRoutes);
+app.use('/api/courses/:courseId/lectures', lectureRoutes);
+app.use('/api/stream', streamRoutes);
+app.use('/api', progressRoutes);
 
-
-// ==========================================
-// GOOGLE DRIVE STREAMING SETUP
-// ==========================================
-
-// Google Drive API setup (Service Account credentials)
-const auth = new google.auth.GoogleAuth({
-    keyFile: './google-credentials.json', // Mana API key file ikkade undali
-    scopes: ['https://www.googleapis.com/auth/drive.readonly'],
-});
-const drive = google.drive({ version: 'v3', auth });
-
-// Smart Streaming API route (Supports Seek/Forward/Backward)
-app.get('/api/stream/:fileId',protect, async (req, res) => {
-    try {
-        const fileId = req.params.fileId;
-        const range = req.headers.range;
-
-        // 1. First, Google Drive nunchi video total size entho kanukkuntundi
-        const fileMeta = await drive.files.get({ fileId: fileId, fields: 'size' });
-        const fileSize = parseInt(fileMeta.data.size, 10);
-
-        if (range) {
-            // 2. User seek chesinappudu (Browser asking for specific parts)
-            const parts = range.replace(/bytes=/, "").split("-");
-            const start = parseInt(parts[0], 10);
-            const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
-            const chunksize = (end - start) + 1;
-
-            // Browser ki idhi sagam video ae ani cheppadaniki (Status 206)
-            res.writeHead(206, {
-                'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-                'Accept-Ranges': 'bytes',
-                'Content-Length': chunksize,
-                'Content-Type': 'video/mp4',
-            });
-
-            // Drive nunchi aa specific part matrame thecchi isthundi
-            const response = await drive.files.get(
-                { fileId: fileId, alt: 'media' },
-                { responseType: 'stream', headers: { Range: `bytes=${start}-${end}` } }
-            );
-
-            response.data.pipe(res);
-        } else {
-            // 3. Normal ga first nunchi play ayyeti tappudu (Status 200)
-            res.writeHead(200, {
-                'Content-Length': fileSize,
-                'Content-Type': 'video/mp4',
-            });
-
-            const response = await drive.files.get(
-                { fileId: fileId, alt: 'media' },
-                { responseType: 'stream' }
-            );
-
-            response.data.pipe(res);
-        }
-
-    } catch (error) {
-        console.error('Error fetching file:', error.message);
-        res.status(500).send('Error streaming video/audio');
-    }
+// Health check
+app.get('/api/health', (req, res) => {
+  res.json({
+    status: 'ok',
+    timestamp: new Date().toISOString(),
+    uptime: process.uptime()
+  });
 });
 
 // ==========================================
-// SERVER STARTUP
+// ERROR HANDLING
+// ==========================================
+
+// 404 handler
+app.use((req, res) => {
+  res.status(404).json({ message: `Route not found: ${req.originalUrl}` });
+});
+
+// Global error handler
+app.use((err, req, res, next) => {
+  console.error('❌ Server Error:', err.message);
+
+  // Multer file size error
+  if (err.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ message: 'File too large. Maximum size is 2GB.' });
+  }
+
+  // Multer file type error
+  if (err.message && err.message.includes('not allowed')) {
+    return res.status(415).json({ message: err.message });
+  }
+
+  // Mongoose validation error
+  if (err.name === 'ValidationError') {
+    const messages = Object.values(err.errors).map(e => e.message);
+    return res.status(400).json({ message: 'Validation Error', errors: messages });
+  }
+
+  // Mongoose duplicate key error
+  if (err.code === 11000) {
+    return res.status(409).json({ message: 'Duplicate entry found' });
+  }
+
+  const statusCode = err.statusCode || 500;
+  res.status(statusCode).json({
+    message: err.message || 'Internal Server Error',
+    ...(process.env.NODE_ENV === 'development' && { stack: err.stack })
+  });
+});
+
+// ==========================================
+// START SERVER & WORKERS
 // ==========================================
 const PORT = process.env.PORT || 5000;
+
 app.listen(PORT, () => {
-    console.log(`Server running on port ${PORT} 🔥`);
+  console.log(`\n🚀 Server running on port ${PORT}`);
+  console.log(`📍 Environment: ${process.env.NODE_ENV || 'development'}`);
+  console.log(`🌐 Frontend URL: ${process.env.FRONTEND_DOMAIN || 'http://localhost:5173'}`);
+  console.log('');
+
+  // Initialize background video processing worker
+  initVideoWorker();
 });

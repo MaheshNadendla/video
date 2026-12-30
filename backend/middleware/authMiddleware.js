@@ -1,74 +1,53 @@
-// import { OAuth2Client } from 'google-auth-library';
-// const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
+import jwt from 'jsonwebtoken';
+import User from '../models/User.js';
+import ApiError from '../utils/ApiError.js';
 
-// const allowedEmails = ["maheshnadendla147@gmail.com", "friend@gmail.com"];
-
-// export const protect = async (req, res, next) => {
-//     try {
-//         // Frontend nunchi 'Authorization' header lo token vastadi
-//         let token = req.headers.authorization || req.query.token;
-
-       
-
-//         if (!token) {
-//              console.log("no y")
-//             return res.status(401).json({ message: "No Token, Access Denied!" });
-//         }
-
-//         // Google deggara ee token valid aa kaada ani check chestunnam
-//         const ticket = await client.verifyIdToken({
-//             idToken: token,
-//             audience: process.env.GOOGLE_CLIENT_ID,
-//         });
-
-//         const payload = ticket.getPayload();
-//         const email = payload.email.toLowerCase();
-
-//         // Check if email is allowed
-//         if (allowedEmails.includes(email)) {
-//             next(); // Anni ok ayithe next step (video streaming) ki vellu
-//         } else {
-//             res.status(403).json({ message: "contact admin!" });
-//         }
-//     } catch (error) {
-//         res.status(401).json({ message: "Invalid Token!" });
-//     }
-// };
-
-import { OAuth2Client } from 'google-auth-library';
-import User from '../models/User.js'; // 👈 Kotha User model import cheyi
-
-const client = new OAuth2Client(process.env.GOOGLE_CLIENT_ID);
-
+// ==========================================
+// JWT AUTH MIDDLEWARE
+// Verifies the JWT access token from Authorization header
+// Also supports ?token= query param for streaming endpoints
+// ==========================================
 export const protect = async (req, res, next) => {
-    try {
-        let token = req.headers.authorization || req.query.token;
+  try {
+    let token;
 
-        if (!token) {
-            return res.status(401).json({ message: "No Token, Access Denied!" });
-        }
-
-        // 1. Google Token Verify cheyali
-        const ticket = await client.verifyIdToken({
-            idToken: token,
-            audience: process.env.GOOGLE_CLIENT_ID,
-        });
-
-        const payload = ticket.getPayload();
-        const email = payload.email.toLowerCase();
-
-        // 2. 🛡️ DATABASE CHECK (Replacing hardcoded array)
-        const userExists = await User.findOne({ email: email });
-
-        if (userExists) {
-            req.user = payload; // User details ni request ki attach chestunnam
-            next(); // Access Granted! ✅
-        } else {
-            console.log(`Unauthorized Access Attempt: ${email}`);
-            res.status(403).json({ message: "Contact admin for access!" });
-        }
-    } catch (error) {
-        console.error("Auth Error:", error.message);
-        res.status(401).json({ message: "Invalid Token!" });
+    // 1. Check Authorization header: "Bearer <token>"
+    if (req.headers.authorization && req.headers.authorization.startsWith('Bearer')) {
+      token = req.headers.authorization.split(' ')[1];
     }
+    // 2. Fallback: check query param (for streaming URLs)
+    else if (req.query.token) {
+      token = req.query.token;
+    }
+
+    if (!token) {
+      return res.status(401).json({ message: 'Not authorized, no token provided' });
+    }
+
+    // 3. Verify the JWT token
+    const decoded = jwt.verify(token, process.env.JWT_SECRET);
+
+    // 4. Fetch user from DB (exclude password)
+    const user = await User.findById(decoded.id).select('-password -refreshTokens');
+
+    if (!user) {
+      return res.status(401).json({ message: 'User not found, token invalid' });
+    }
+
+    // 5. Attach user to request object for downstream use
+    req.user = user;
+    next();
+
+  } catch (error) {
+    console.error('Auth middleware error:', error.message);
+
+    if (error.name === 'TokenExpiredError') {
+      return res.status(401).json({ message: 'Token expired, please refresh' });
+    }
+    if (error.name === 'JsonWebTokenError') {
+      return res.status(401).json({ message: 'Invalid token' });
+    }
+
+    res.status(401).json({ message: 'Not authorized' });
+  }
 };

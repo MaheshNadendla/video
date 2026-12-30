@@ -1,0 +1,114 @@
+import asyncHandler from '../utils/asyncHandler.js';
+import drive from '../config/googleDrive.js';
+import fs from 'fs';
+import path from 'path';
+
+// ==========================================
+// STREAM FROM GOOGLE DRIVE — Byte-range proxy
+// GET /api/stream/:fileId
+// Supports seeking, forward/backward via HTTP Range headers
+// ==========================================
+export const streamFromDrive = asyncHandler(async (req, res) => {
+  const { fileId } = req.params;
+  const range = req.headers.range;
+
+  // FALLBACK: Handle local files
+  if (fileId.startsWith('local:')) {
+    let relativePath = fileId.replace('local:', '').replace(/\\/g, '/');
+    const filePath = path.resolve(process.cwd(), relativePath);
+    
+    if (!fs.existsSync(filePath)) {
+      console.error(`❌ Local file not found: ${filePath}`);
+      return res.status(404).json({ message: 'File not found locally' });
+    }
+
+    const stat = fs.statSync(filePath);
+    const fileSize = stat.size;
+    
+    // Improved mime type detection
+    let mimeType = 'video/mp4';
+    if (filePath.endsWith('.m4a')) mimeType = 'audio/mp4';
+    else if (filePath.endsWith('.jpg') || filePath.endsWith('.jpeg')) mimeType = 'image/jpeg';
+    else if (filePath.endsWith('.png')) mimeType = 'image/png';
+    else if (filePath.endsWith('.m3u8')) mimeType = 'application/x-mpegURL';
+    else if (filePath.endsWith('.ts')) mimeType = 'video/MP2T';
+
+    if (range) {
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+      const chunkSize = (end - start) + 1;
+      const file = fs.createReadStream(filePath, { start, end });
+
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunkSize,
+        'Content-Type': mimeType,
+      });
+      file.pipe(res);
+    } else {
+      res.writeHead(200, {
+        'Content-Length': fileSize,
+        'Content-Type': mimeType,
+      });
+      fs.createReadStream(filePath).pipe(res);
+    }
+    return;
+  }
+
+  try {
+    // 1. Get file metadata (size) from Google Drive
+    const fileMeta = await drive.files.get({
+      fileId: fileId,
+      fields: 'size, mimeType, name',
+      supportsAllDrives: true
+    });
+
+    const fileSize = parseInt(fileMeta.data.size, 10);
+    const mimeType = fileMeta.data.mimeType || 'video/mp4';
+
+    if (range) {
+      // 2. Partial content (seeking) — HTTP 206
+      const parts = range.replace(/bytes=/, '').split('-');
+      const start = parseInt(parts[0], 10);
+      const end = parts[1] ? parseInt(parts[1], 10) : fileSize - 1;
+      const chunkSize = (end - start) + 1;
+
+      res.writeHead(206, {
+        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': chunkSize,
+        'Content-Type': mimeType,
+        'Cache-Control': 'public, max-age=3600'
+      });
+
+      const response = await drive.files.get(
+        { fileId, alt: 'media', supportsAllDrives: true },
+        { responseType: 'stream', headers: { Range: `bytes=${start}-${end}` } }
+      );
+
+      response.data.pipe(res);
+    } else {
+      // 3. Full content — HTTP 200
+      res.writeHead(200, {
+        'Content-Length': fileSize,
+        'Content-Type': mimeType,
+        'Accept-Ranges': 'bytes',
+        'Cache-Control': 'public, max-age=3600'
+      });
+
+      const response = await drive.files.get(
+        { fileId, alt: 'media', supportsAllDrives: true },
+        { responseType: 'stream' }
+      );
+
+      response.data.pipe(res);
+    }
+  } catch (error) {
+    console.error('Stream error:', error.message);
+    if (!res.headersSent) {
+      res.status(500).json({ message: 'Error streaming file' });
+    }
+  }
+});

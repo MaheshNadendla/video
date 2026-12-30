@@ -25,3 +25,5 @@ dist-ssr
 .env
 google-credentials.json
 /node_modules
+/uploads
+/processing
